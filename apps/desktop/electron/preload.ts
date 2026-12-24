@@ -6,8 +6,11 @@ import type { DesktopDefaultProfileChange, DesktopProfileRoute } from './desktop
 import type { LaunchFacts } from './feature-flags'
 import type { GatewayServiceBridge, GatewayServiceStatus } from './gateway-service-types'
 import type { HudModifierApi, HudModifierStatus } from './hud-modifier-types'
+import type { ProductIdentity } from './product-identity'
 import type { UserDeviceBridge } from './user-device/bridge-types'
 import { customWindowControlsEnabled } from './window-controls'
+
+declare const __HERMES_PRODUCT_IDENTITY__: ProductIdentity
 
 // Which translucency the OS can back. Asked synchronously because the renderer
 // needs it before its first paint, and answered by main because deciding it
@@ -46,6 +49,7 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
 
     return () => logoutListeners.delete(callback)
   },
+  isHermesx: typeof __HERMES_PRODUCT_IDENTITY__ !== 'undefined' && __HERMES_PRODUCT_IDENTITY__.appId === 'com.axisrow.hermesx',
   glassSupported: translucencySupport?.glass === true,
   translucencySupported: translucencySupport?.translucency === true,
   // Launch-flag fact: the app was started with --local, so the renderer may

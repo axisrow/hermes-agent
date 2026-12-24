@@ -497,7 +497,7 @@ declare global {
       glassSupported?: boolean
       /** Main-process fact: this OS can do any translucency at all (not Linux). */
       translucencySupported?: boolean
-      /** Feature flag: the local-models UI is enabled. */
+      isHermesx?: boolean
       localModelsEnabled?: boolean
       /** Artifact capability, not a restriction on opted-in device tools. */
       remoteOnlyBackend?: boolean

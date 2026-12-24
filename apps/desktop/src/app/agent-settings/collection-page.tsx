@@ -14,8 +14,9 @@ import { SearchField } from '@/components/ui/search-field'
 import { Sheet, SheetCloseButton, SheetContent, SheetTitle } from '@/components/ui/sheet'
 import { Switch } from '@/components/ui/switch'
 import { $pluginRecords } from '@/contrib/plugins-store'
-import { setSkillEnabled, setToolsetEnabled } from '@/hermes'
+import { getSkills, getToolsetConfig, getToolsets, setSkillEnabled, setToolsetEnabled } from '@/hermes'
 import { useI18n } from '@/i18n'
+import { isDesktopToolsetVisible } from '@/lib/desktop-toolsets'
 import { MoreHorizontal, Trash2 } from '@/lib/icons'
 import { queryClient as sharedQueryClient } from '@/lib/query-client'
 import { useRootAttribute } from '@/lib/root-attribute'
@@ -45,13 +46,13 @@ import {
 } from '../capabilities/plugins/plugin-uninstall'
 import { runPluginUpdate, updateTargetLabel } from '../capabilities/plugins/plugin-update'
 import { PluginUpdateAllActions } from '../capabilities/plugins/plugin-update-all'
-import { skillsQueryKey, useSkillsQuery } from '../capabilities/skills/skills-data'
+import { categoryFor, skillsQueryKey, useSkillsQuery } from '../capabilities/skills/skills-data'
 import { ToolsetDetail } from '../capabilities/toolsets/toolset-detail'
-import { toolsetsQueryKey, useToolsetsQuery } from '../capabilities/toolsets/toolsets-data'
+import { toolsetsQueryKey, toolsetTheme, useToolsetsQuery } from '../capabilities/toolsets/toolsets-data'
 import { PageCard, PageSection } from '../redesign/page-section'
 import { BrowserRealProfilePanel } from '../settings/browser-real-profile-panel'
 import { ConfigSettings } from '../settings/config-settings'
-import { toolsetDisplayLabel } from '../settings/helpers'
+import { prettyName, toolsetDisplayLabel } from '../settings/helpers'
 import { SettingsCard, SettingsDisclosure } from '../settings/settings-card'
 import { useSettingsGatewayRequest } from '../settings/settings-owner-request'
 import { VaultSettings } from '../settings/vault-settings'
@@ -94,6 +95,8 @@ export interface CollectionItem {
   name: string
   description?: string
   enabled: boolean
+  group?: { id: string; label: string }
+  fixedEnabled?: boolean
   needsSetup?: string
   /** A standalone desktop plugin can be removed from this app; bundled ones never can. */
   removable?: boolean
@@ -128,7 +131,7 @@ export interface SwitchCollectionProps {
   onRetry: () => void
   onSetup?: (item: CollectionItem) => void
   onToggle: (item: CollectionItem, enabled: boolean) => Promise<void>
-  onToggleAll: (enabled: boolean) => Promise<void>
+  onToggleAll: (enabled: boolean, targets?: ReadonlySet<string>) => Promise<void>
   /** Apply the update a row's `update` label offers; the row is disabled until it settles. */
   onUpdate?: (item: CollectionItem) => Promise<void>
   searchPlaceholder: string
@@ -159,7 +162,7 @@ export function SwitchCollection({
   const { t } = useI18n()
   const [search, setSearch] = useState('')
   const [pending, setPending] = useState<Set<string>>(new Set())
-  const [banner, setBanner] = useState<null | { retry: () => void }>(null)
+  const [banner, setBanner] = useState<null | { retry: () => void; message?: string }>(null)
   const [bulkBusy, setBulkBusy] = useState(false)
   const appItems = appWide?.items ?? []
   const long = items.length + appItems.length > 8
@@ -170,6 +173,20 @@ export function SwitchCollection({
   const appVisible = needle ? appItems.filter(matches) : appItems
   const on = visible.filter(item => item.enabled && !item.needsSetup)
   const off = visible.filter(item => !item.enabled || item.needsSetup)
+  const eligible = items.filter(item => !item.needsSetup && !item.fixedEnabled)
+  const allEnabled = eligible.every(item => item.enabled)
+  const groups = new Map<string, { label: string; rows: CollectionItem[] }>()
+
+  for (const item of visible) {
+    if (item.group) {
+      const group = groups.get(item.group.id) ?? { label: item.group.label, rows: [] }
+
+      group.rows.push(item)
+      groups.set(item.group.id, group)
+    }
+  }
+
+  const grouped = items.length > 0 && items.every(item => item.group)
 
   /** One in-flight write per row: the row's controls are disabled until it settles. */
   async function withPending(item: CollectionItem, run: () => Promise<void>) {
@@ -204,8 +221,10 @@ export function SwitchCollection({
     )
   }
 
-  async function bulk(enabled: boolean) {
-    if (bulkBusy || !items.some(item => !item.needsSetup)) {
+  async function bulk(enabled: boolean, group?: string) {
+    const targets = group === undefined ? eligible : eligible.filter(item => item.group?.id === group)
+
+    if (bulkBusy || pending.size > 0 || !targets.length) {
       return
     }
 
@@ -213,9 +232,16 @@ export function SwitchCollection({
     setBanner(null)
 
     try {
-      await onToggleAll(enabled)
+      if (group === undefined) {
+        await onToggleAll(enabled)
+      } else {
+        await onToggleAll(enabled, new Set(targets.map(item => item.id)))
+      }
     } catch {
-      setBanner({ retry: () => void bulk(enabled) })
+      setBanner({
+        message: t.skills.failedToUpdate(groups.get(group ?? '')?.label ?? bulkNoun),
+        retry: () => void bulk(enabled, group)
+      })
     } finally {
       setBulkBusy(false)
     }
@@ -273,10 +299,10 @@ export function SwitchCollection({
             </Button>
           )}
           <Switch
-            aria-disabled={pending.has(item.id) || bulkBusy}
+            aria-disabled={item.fixedEnabled || pending.has(item.id) || bulkBusy}
             aria-label={`${item.name}: ${item.enabled ? copy.on : copy.off}`}
             checked={item.enabled}
-            disabled={pending.has(item.id) || bulkBusy}
+            disabled={item.fixedEnabled || pending.has(item.id) || bulkBusy}
             onCheckedChange={checked => void flip(item, checked, toggle)}
           />
           {remove && item.removable && (
@@ -349,7 +375,7 @@ export function SwitchCollection({
     <div className="agent-collection">
       {banner && (
         <SheetError
-          message={copy.saveFailed}
+          message={banner.message ?? copy.saveFailed}
           onRetry={() => {
             banner.retry()
             setBanner(null)
@@ -369,12 +395,12 @@ export function SwitchCollection({
           />
         )}
         <Button
-          disabled={bulkBusy || !items.some(item => !item.needsSetup)}
-          onClick={() => void bulk(!items.filter(item => !item.needsSetup).every(item => item.enabled))}
+          disabled={bulkBusy || pending.size > 0 || !eligible.length}
+          onClick={() => void bulk(!allEnabled)}
           size="sm"
           variant="secondary"
         >
-          {items.filter(item => !item.needsSetup).every(item => item.enabled) ? copy.turnAllOff : copy.turnAllOn}
+          {allEnabled ? copy.turnAllOff : copy.turnAllOn}
         </Button>
         {toolbarActions}
         {findMore && (
@@ -384,7 +410,32 @@ export function SwitchCollection({
           </Button>
         )}
       </div>
-      {on.length > 0 && (
+      {grouped &&
+        Array.from(groups, ([id, group]) => {
+          const members = eligible.filter(item => item.group?.id === id)
+          const checked = members.some(item => item.enabled)
+
+          return (
+            <PageSection
+              action={
+                <Switch
+                  aria-label={group.label}
+                  checked={checked}
+                  disabled={bulkBusy || pending.size > 0 || !members.length}
+                  onCheckedChange={enabled => void bulk(enabled, id)}
+                />
+              }
+              heading="h3"
+              key={id}
+              title={group.label}
+            >
+              <PageCard className="agent-overview-card">
+                {group.rows.map(item => row(item, onToggle, onRemove))}
+              </PageCard>
+            </PageSection>
+          )
+        })}
+      {!grouped && on.length > 0 && (
         <PageSection heading="h3" title={copy.on}>
           <PageCard className="agent-overview-card">{on.map(item => row(item, onToggle, onRemove))}</PageCard>
         </PageSection>
@@ -396,7 +447,7 @@ export function SwitchCollection({
           </PageCard>
         </PageSection>
       )}
-      {off.length > 0 && (
+      {!grouped && off.length > 0 && (
         <PageSection heading="h3" title={copy.off}>
           <PageCard className="agent-overview-card">{off.map(item => row(item, onToggle, onRemove))}</PageCard>
         </PageSection>
@@ -413,7 +464,7 @@ function reasonId(item: CollectionItem): string {
 }
 
 export function bulkDelta(items: readonly CollectionItem[], enabled: boolean): CollectionItem[] {
-  return items.filter(item => !item.needsSetup && item.enabled !== enabled)
+  return items.filter(item => !item.needsSetup && !item.fixedEnabled && item.enabled !== enabled)
 }
 
 /** Optimistic enable state in the shared cache, undone on a failed write. */
@@ -434,7 +485,7 @@ function SkillsCollection({ owner }: { owner: AgentRouteOwner }) {
   const key = skillsQueryKey(owner)
   const [busy, setBusy] = useState(false)
 
-  async function setMany(targets: SkillInfo[], enabled: boolean) {
+  async function setMany(targets: SkillInfo[], enabled: boolean, verify = false) {
     const names = new Set(targets.map(skill => skill.name))
     await sharedQueryClient.cancelQueries({ queryKey: key, exact: true })
     setEnabledInCache<SkillInfo>(key, names, enabled)
@@ -445,20 +496,38 @@ function SkillsCollection({ owner }: { owner: AgentRouteOwner }) {
         await setSkillEnabled(skill.name, enabled, owner)
         succeeded = index + 1
       }
+
+      if (verify) {
+        const saved = await getSkills(owner)
+        sharedQueryClient.setQueryData(key, saved)
+
+        if (targets.some(skill => saved.find(row => row.name === skill.name)?.enabled !== enabled)) {
+          throw new Error('Skill settings did not match the requested state')
+        }
+      }
     } catch (error) {
       // Only the item that failed and the ones never attempted go back; the server already has
       // the succeeded prefix, and Undo must not claim it did not.
       setEnabledInCache<SkillInfo>(key, new Set(targets.slice(succeeded).map(skill => skill.name)), !enabled)
+      // A lost response can hide a committed write. Reconcile before offering Retry.
+      if (verify) {
+        await sharedQueryClient.invalidateQueries({ queryKey: key, exact: true })
+      }
       throw error
     } finally {
       invalidateSlashCompletions()
-      void sharedQueryClient.invalidateQueries({ queryKey: key, exact: true })
+      if (!verify) {
+        void sharedQueryClient.invalidateQueries({ queryKey: key, exact: true })
+      }
     }
   }
 
   const items: CollectionItem[] = (skills.data ?? []).map(skill => ({
     description: skill.description || undefined,
     enabled: skill.enabled,
+    // Hermes 1.1.0 keeps its essential hermes-agent skill enabled even if a toggle is submitted.
+    fixedEnabled: skill.name === 'hermes-agent',
+    group: { id: categoryFor(skill), label: prettyName(categoryFor(skill)) },
     id: skill.name,
     name: skill.name
   }))
@@ -478,12 +547,16 @@ function SkillsCollection({ owner }: { owner: AgentRouteOwner }) {
           await setMany([skill], enabled)
         }
       }}
-      onToggleAll={async enabled => {
+      onToggleAll={async (enabled, targets) => {
         if (busy) {
           return
         }
 
-        const changed = (skills.data ?? []).filter(skill => skill.enabled !== enabled)
+        const current = await getSkills(owner)
+        sharedQueryClient.setQueryData(key, current)
+        const changed = current.filter(
+          skill => skill.name !== 'hermes-agent' && (!targets || targets.has(skill.name)) && skill.enabled !== enabled
+        )
 
         if (!changed.length) {
           return
@@ -492,15 +565,13 @@ function SkillsCollection({ owner }: { owner: AgentRouteOwner }) {
         setBusy(true)
 
         try {
-          await setMany(changed, enabled)
+          await setMany(changed, enabled, true)
           notify({
             action: {
               label: copy.undo,
-              onClick: () =>
-                void setMany(
-                  changed.filter(skill => skills.data?.some(row => row.name === skill.name)),
-                  !enabled
-                )
+              onClick: () => {
+                void setMany(changed, !enabled, true).catch(() => notify({ kind: 'error', message: copy.saveFailed }))
+              }
             },
             kind: 'success',
             message: copy.bulkDone(changed.length, enabled),
@@ -527,7 +598,19 @@ export function ActionsCollection({ owner }: { owner: AgentRouteOwner }) {
   const [busy, setBusy] = useState(false)
   useRootAttribute('data-agent-sheet', setup !== null)
 
-  async function setMany(targets: ToolsetInfo[], enabled: boolean) {
+  async function setMany(targets: ToolsetInfo[], enabled: boolean, verify = false) {
+    // Hermes 1.1.0 auto-installs only cua_driver on enable, even for an inactive provider.
+    if (verify && enabled) {
+      for (const toolset of targets) {
+        const config = await getToolsetConfig(toolset.name, owner)
+
+        if (config.providers.some(provider => provider.post_setup === 'cua_driver' && provider.status !== 'ready')) {
+          notify({ kind: 'error', title: copy.setUp, message: toolsetDisplayLabel(toolset) })
+          throw new Error('Provider setup is required before enabling this group')
+        }
+      }
+    }
+
     const names = new Set(targets.map(toolset => toolset.name))
     await sharedQueryClient.cancelQueries({ queryKey: key, exact: true })
     setEnabledInCache<ToolsetInfo>(key, names, enabled)
@@ -535,25 +618,41 @@ export function ActionsCollection({ owner }: { owner: AgentRouteOwner }) {
 
     try {
       for (const [index, toolset] of targets.entries()) {
-        await setToolsetEnabled(toolset.name, enabled, owner)
+        const result = await setToolsetEnabled(toolset.name, enabled, owner)
         succeeded = index + 1
+
+        if (verify && 'post_setup_started' in result && result.post_setup_started) {
+          throw new Error('Provider setup started; remaining group settings were not changed')
+        }
+      }
+
+      if (verify) {
+        const saved = await getToolsets(owner)
+        sharedQueryClient.setQueryData(key, saved)
+
+        if (targets.some(toolset => saved.find(row => row.name === toolset.name)?.enabled !== enabled)) {
+          throw new Error('Tool settings did not match the requested state')
+        }
       }
     } catch (error) {
-      setEnabledInCache<ToolsetInfo>(
-        key,
-        new Set(targets.slice(succeeded).map(toolset => toolset.name)),
-        !enabled
-      )
+      setEnabledInCache<ToolsetInfo>(key, new Set(targets.slice(succeeded).map(toolset => toolset.name)), !enabled)
+      // A lost response can hide a committed write. Reconcile before offering Retry.
+      if (verify) {
+        await sharedQueryClient.invalidateQueries({ queryKey: key, exact: true })
+      }
       throw error
     } finally {
       invalidateSlashCompletions()
-      void sharedQueryClient.invalidateQueries({ queryKey: key, exact: true })
+      if (!verify) {
+        void sharedQueryClient.invalidateQueries({ queryKey: key, exact: true })
+      }
     }
   }
 
   const items: CollectionItem[] = (tools.data ?? []).map(toolset => ({
     description: toolset.description || undefined,
     enabled: toolset.enabled,
+    group: { id: toolsetTheme(toolset.name).id, label: t.catalog.toolsets.themes[toolsetTheme(toolset.name).id].label },
     id: toolset.name,
     name: toolsetDisplayLabel(toolset),
     needsSetup: toolset.configured ? undefined : copy.needsKey
@@ -577,13 +676,19 @@ export function ActionsCollection({ owner }: { owner: AgentRouteOwner }) {
             await setMany([toolset], enabled)
           }
         }}
-        onToggleAll={async enabled => {
+        onToggleAll={async (enabled, targets) => {
           if (busy) {
             return
           }
 
-          const changed = (tools.data ?? []).filter(
-            toolset => toolset.configured && toolset.enabled !== enabled
+          const current = await getToolsets(owner)
+          sharedQueryClient.setQueryData(key, current)
+          const changed = current.filter(
+            toolset =>
+              isDesktopToolsetVisible(toolset.name) &&
+              (!targets || targets.has(toolset.name)) &&
+              toolset.configured &&
+              toolset.enabled !== enabled
           )
 
           if (!changed.length) {
@@ -593,15 +698,12 @@ export function ActionsCollection({ owner }: { owner: AgentRouteOwner }) {
           setBusy(true)
 
           try {
-            await setMany(changed, enabled)
+            await setMany(changed, enabled, true)
             notify({
               action: {
                 label: copy.undo,
                 onClick: () => {
-                  void setMany(
-                    changed.filter(toolset => tools.data?.some(row => row.name === toolset.name)),
-                    !enabled
-                  ).catch(() => {})
+                  void setMany(changed, !enabled, true).catch(() => notify({ kind: 'error', message: copy.saveFailed }))
                 }
               },
               kind: 'success',

@@ -468,6 +468,7 @@ import { wireOauthSessionResponse } from './oauth-session-response'
 import { listWindowsProcesses, reapPackageRootedProcesses } from './package-process-reap'
 import {
   bundledPayload,
+  hermesxPayload,
   installIdForRoot,
   type PayloadInfo,
   payloadPythonPath,
@@ -791,6 +792,7 @@ import { isPackagedInstallPath as isPackagedInstallPathUnderRoots } from './work
 import { readWslWindowsClipboardImage } from './wsl-clipboard-image'
 import { resolvePickerDefaultPath, setActiveGatewayProfile, setWslBridgeProfileState } from './wsl-path-bridge'
 
+const HERMESX = PRODUCT_IDENTITY.appId === 'com.axisrow.hermesx'
 const IDENTITY_APP_NAME: string | null = applyDesktopIdentity(app, PRODUCT_IDENTITY, process.env)
 
 const { isPrimaryInstance, secondaryBundleHandoff } = acquirePrimaryOrSecondaryLock({
@@ -4651,10 +4653,11 @@ const BOOT_RUNG_PROBE = { hermesHome: HERMES_HOME, onProbeTimeout: 'accept', log
 
 async function resolveHermesBackend(backendArgs: string[], progress?: typeof advanceBootProgress): Promise<ResolvedHermesBackend> {
   assertLocalBackendAllowed()
-  const payload = await runnableBundledPayload(rememberLog, progress)
+  const official = '/Applications/Hermes Agent.app/Contents/Resources'
+  const payload = HERMESX ? hermesxPayload(official) : await runnableBundledPayload(rememberLog, progress)
 
   if (payload) {
-    maybeProvisionBundledCliLinks(payload, suppressBundledCliProvision, rememberLog)
+    maybeProvisionBundledCliLinks(payload, HERMESX || suppressBundledCliProvision, rememberLog)
 
     return {
       kind: 'python',
@@ -4799,16 +4802,7 @@ async function resolveHermesBackend(backendArgs: string[], progress?: typeof adv
     }
   }
 
-  // 6. Nothing usable yet -- signal the bootstrap runner that we need to
-  //    clone+install. Phase 1D's bootstrap-runner consumes this sentinel
-  //    and drives install.ps1 stages with a progress UI. Until 1D lands,
-  //    callers see the sentinel and surface it as a user-facing error
-  //    explaining what's missing.
-  //
-  //    We deliberately do NOT throw here -- throwing inside
-  //    resolveHermesBackend was the old "no payload" path and forced the
-  //    user into a dead end. With the bootstrap protocol, "no install yet"
-  //    is a recoverable state the GUI can drive through.
+  // A missing installation is recoverable through the first-run installer.
   return {
     kind: 'bootstrap-needed',
     label: 'Hermes Agent not installed yet; bootstrap required',
@@ -10873,14 +10867,7 @@ async function startHermes(requestedProfile?: string, inheritsPrimary = false, m
 
     const { args: backendArgs, restartStale } = primaryGatewayLaunch(restartStaleLocalGateway, mode)
 
-    // Pin the desktop's chosen profile via the global --profile flag. This is
-    // deterministic (it wins over the sticky ~/.hermes/active_profile file) and
-    // resolves HERMES_HOME the same way `hermes -p <name>` does on the CLI. A
-    // launch override is persisted into active-profile.json before startHermes,
-    // so Hermes.exe --profile <name> and hermes -p <name> desktop both land
-    // here. `activeProfile` is the SAME decision that named routing above —
-    // never re-read here (#108417). An unset preference keeps the legacy
-    // launch so existing installs are unaffected.
+    // Reuse the routing decision (#108417). With no override the CLI follows its sticky profile.
     if (activeProfile) {
       backendArgs.unshift('--profile', activeProfile)
     }
@@ -10931,8 +10918,7 @@ async function startHermes(requestedProfile?: string, inheritsPrimary = false, m
       return setup.connection
     }
 
-    // No `attachHostBackend` is wired: `hermes gateway ensure` below IS the
-    // attach-or-start step for the canonical local gateway.
+    // The local gateway CLI below owns discovery for both desktop clients.
     if (setup.kind === 'attached') {
       throw new Error('Unexpected attached backend outcome without a host attach step.')
     }
@@ -16481,9 +16467,9 @@ ipcMain.handle('hermes:vscode-theme:search', async (_event, query) =>
 // running app. Three delivery paths: macOS 'open-url',
 // Win/Linux running-app 'second-instance' (argv), Win/Linux cold-start argv.
 // ---------------------------------------------------------------------------
-const HERMES_PROTOCOL = DEV_SERVER ? 'hermes-dev' : 'hermes'
+const HERMES_PROTOCOL = DEV_SERVER ? 'hermes-dev' : HERMESX ? 'hermesx' : 'hermes'
 /** Schemes accepted when parsing inbound URLs (dev accepts both). */
-const DEEPLINK_SCHEMES = DEV_SERVER ? ['hermes-dev', 'hermes'] : ['hermes']
+const DEEPLINK_SCHEMES = DEV_SERVER ? ['hermes-dev', 'hermes'] : [HERMES_PROTOCOL]
 let _pendingDeepLink: { kind: string; name: string; params: Record<string, string> } | null = null
 let _rendererReadyForDeepLink = false
 // Set by sendOpenUpdatesRequested() when the renderer cannot hear it yet.

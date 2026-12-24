@@ -36,6 +36,7 @@ const {
 // invariant lives in product-identity.cjs:33-34/58-68.
 /** @type {NonNullable<typeof storeMsix> | undefined} */
 const storeMsixWhenStore = storeMsix
+const hermesx = appId === 'com.axisrow.hermesx'
 const releaseBuild = Boolean(process.env.HERMES_PAYLOAD_TAG)
 
 /**
@@ -59,7 +60,7 @@ const {
   sideloadAutoUpdateFeed,
   stageChannelManifest
 } = require('../../scripts/msix-shared.mjs')
-const { macIconResource } = require('./scripts/mac-icon.cjs')
+const { LEGACY_ICNS, macIconResource } = require('./scripts/mac-icon.cjs')
 const channelRequest = channelBuildRequest()
 
 // SemVer build metadata (`+canary.<stamp>`, `+commit.<stamp>`) stays intact in
@@ -111,7 +112,7 @@ module.exports = {
   protocols: [
     {
       name: `${displayName} Protocol`,
-      schemes: ['hermes']
+      schemes: [hermesx ? 'hermesx' : 'hermes']
     }
   ],
   // A store build is archived, never served to a feed — prefix its artifact
@@ -189,7 +190,8 @@ module.exports = {
     // electron-builder compiles `.icon` with actool >= 26 only, so hosts
     // without Xcode 26 fall back to the .icns alone (see scripts/mac-icon.cjs);
     // after-pack.mjs restores our full-resolution .icns either way.
-    icon: macIconResource(__dirname),
+    // The Icon Composer asset belongs to the official app. Hermesx ships its own green ICNS.
+    icon: hermesx ? LEGACY_ICNS : macIconResource(__dirname),
     // The afterSign hook owns notarization, including keychain-profile builds.
     notarize: false,
     // Electron 44 no longer supports macOS 11 or 12.
@@ -222,7 +224,12 @@ module.exports = {
       NSAppleEventsUsageDescription: `${displayName} uses Apple Events to automate apps you explicitly ask it to control.`
     },
     target: ['dmg', 'zip'],
-    sign: createMacSigner({
+    sign: hermesx ? {
+      identity: '-',
+      entitlements: path.join(__dirname, 'electron/entitlements.mac.plist'),
+      entitlementsInherit: path.join(__dirname, 'electron/entitlements.mac.inherit.plist'),
+      hardenedRuntime: true
+    } : createMacSigner({
       entitlements: path.join(__dirname, 'electron/entitlements.mac.plist'),
       entitlementsInherit: path.join(__dirname, 'electron/entitlements.mac.inherit.plist'),
       hardenedRuntime: true,

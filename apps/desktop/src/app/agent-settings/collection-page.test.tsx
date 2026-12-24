@@ -3,7 +3,9 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { MemoryRouter, useLocation } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import * as skillApi from '@/api/skills'
 import { $pluginDecisions, $pluginRecords, dropPlugin, publishPlugin } from '@/contrib/plugins-store'
+import { queryClient as sharedQueryClient } from '@/lib/query-client'
 import {
   $agentPlugins,
   $agentPluginsOwnerKey,
@@ -15,7 +17,14 @@ import {
 } from '@/store/agent-plugins'
 import { $confirmRequest, settleConfirm } from '@/store/confirm'
 
-import { bulkDelta, type CollectionItem, MemoryCollection, PluginsCollection, SwitchCollection } from './collection-page'
+import {
+  AgentCollectionPage,
+  bulkDelta,
+  type CollectionItem,
+  MemoryCollection,
+  PluginsCollection,
+  SwitchCollection
+} from './collection-page'
 import { AgentSettingsEditor } from './settings-editor'
 
 const { request } = vi.hoisted(() => ({
@@ -152,6 +161,83 @@ describe('collection page states', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Turn all off' }))
     expect(onToggleAll).toHaveBeenCalledWith(false)
+  })
+
+  it('shows the saved skill state if a successful response did not persist the change', async () => {
+    const skills = ['hermes-agent', 'codex', 'claude-code'].map(name => ({
+      name,
+      category: 'agents',
+      description: '',
+      enabled: true
+    }))
+    const read = vi.spyOn(skillApi, 'getSkills').mockImplementation(async () => skills.map(skill => ({ ...skill })))
+    const write = vi.spyOn(skillApi, 'setSkillEnabled').mockImplementation(async (name, enabled) => {
+      if (name === 'codex') {
+        skills[1].enabled = enabled
+      }
+
+      return { name, enabled, ok: true }
+    })
+
+    try {
+      render(
+        <QueryClientProvider client={sharedQueryClient}>
+          <MemoryRouter>
+            <AgentCollectionPage collection="skills" owner={owner} />
+          </MemoryRouter>
+        </QueryClientProvider>
+      )
+      fireEvent.click(await screen.findByRole('switch', { name: 'Agents' }))
+      await screen.findByText('Failed to update Agents')
+      expect(write.mock.calls).toEqual([
+        ['codex', false, owner],
+        ['claude-code', false, owner]
+      ])
+      expect(screen.getByRole('switch', { name: 'codex: Off' })).toBeTruthy()
+      expect(screen.getByRole('switch', { name: 'claude-code: On' })).toBeTruthy()
+      expect(screen.getByRole('switch', { name: 'hermes-agent: On' }).hasAttribute('disabled')).toBe(true)
+    } finally {
+      read.mockRestore()
+      write.mockRestore()
+      sharedQueryClient.clear()
+    }
+  })
+
+  it('group switch targets all eligible group members, not just search results', async () => {
+    const onToggleAll = vi.fn(async () => {})
+    const work = { id: 'work', label: 'Work' }
+    const media = { id: 'media', label: 'Media' }
+    const grouped: CollectionItem[] = [
+      { enabled: true, id: 'web', name: 'Web', group: work },
+      { enabled: false, id: 'file', name: 'File', group: work },
+      { enabled: false, id: 'setup', name: 'Setup', needsSetup: 'Needs key', group: work },
+      { enabled: true, id: 'essential', name: 'Essential', fixedEnabled: true, group: work },
+      ...Array.from({ length: 6 }, (_, index) => ({
+        enabled: true,
+        id: `media-${index}`,
+        name: `Media ${index}`,
+        group: media
+      }))
+    ]
+
+    render(
+      <SwitchCollection
+        bulkNoun="Items"
+        failed={false}
+        items={grouped}
+        loading={false}
+        onRetry={() => {}}
+        onToggle={async () => {}}
+        onToggleAll={onToggleAll}
+        searchPlaceholder="Search items"
+      />
+    )
+
+    fireEvent.change(screen.getByPlaceholderText('Search items'), { target: { value: 'Web' } })
+    expect(screen.queryByText('File')).toBeNull()
+    fireEvent.click(screen.getByRole('switch', { name: 'Work' }))
+    await waitFor(() => expect(onToggleAll).toHaveBeenCalledWith(false, new Set(['web', 'file'])))
+    expect(onToggleAll).toHaveBeenCalledOnce()
   })
 
   it('gives a needs-setup row its reason under the name and Set up in place of the switch, no badge', () => {

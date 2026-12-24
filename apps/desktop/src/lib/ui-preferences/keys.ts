@@ -17,6 +17,9 @@
  * - one-off notices: butterbar, update and real-profile prompts.
  */
 
+// The editor shares the gateway, but its colours belong to its own window storage.
+export const APPEARANCE_PREFIX = typeof window !== 'undefined' && window.hermesDesktop?.isHermesx ? 'hermesx' : 'hermes'
+
 const SHARED_KEYS: ReadonlySet<string> = new Set([
   // Appearance.
   'hermes-desktop-theme-v2',

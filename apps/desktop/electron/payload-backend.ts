@@ -1,10 +1,13 @@
 /** Electron consumes the launch contract completed by the PM bundle builder. */
 import { createHash } from 'node:crypto'
+import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
 import { type BootProgress, stablePayloadResources } from './appimage-payload'
+import { directoryExists, fileExists } from './fs-probes'
 import { INSTALL_STAMP, type InstallStamp, type PayloadRuntime } from './install-stamp'
+import { isStableBundledStamp, readPayloadInstallStamp } from './stable-bundle-guard'
 
 export interface PayloadInfo extends PayloadRuntime {
   root: string
@@ -37,6 +40,60 @@ export function bundledPayload(
     commands,
     shim: commands.hermes
   }
+}
+
+function validRuntimePaths(runtime: PayloadRuntime): boolean {
+  const paths = [runtime.repoDir, runtime.toolsDir, runtime.storePython, runtime.sitePackages, runtime.commands?.hermes]
+
+  return paths
+    .concat(Object.values(runtime.commands ?? {}))
+    .every(
+      value =>
+        typeof value === 'string' &&
+        value.trim() !== '' &&
+        !value.includes('\0') &&
+        !path.isAbsolute(value) &&
+        !value.split(/[\\/]/).some(part => part === '..' || part === '.')
+    )
+}
+
+/** Hermesx reads another app's replaceable stamp. Its own commit identifies the fork. */
+export function hermesxPayload(resourcesPath: string): PayloadInfo {
+  const stamp = readPayloadInstallStamp(path.join(resourcesPath, 'agent-payload'))
+  const repair = 'Reinstall Hermes Agent 1.1.0 in /Applications or update Hermesx for your installed version.'
+
+  if (stamp?.schemaVersion !== 1 || !stamp.runtime || !validRuntimePaths(stamp.runtime)) {
+    throw new Error(`Missing or incomplete Hermes Agent runtime. ${repair}`)
+  }
+
+  if (
+    stamp.baseVersion !== '1.1.0' ||
+    stamp.tag !== 'v1.1.0' ||
+    stamp.dirty !== false ||
+    stamp.commit !== '064c0c9df2d1df27a813b5978bcd11fd757dcb2d' ||
+    !isStableBundledStamp(stamp)
+  ) {
+    throw new Error(`Incompatible Hermes Agent build. ${repair}`)
+  }
+
+  const payload = bundledPayload(resourcesPath, stamp)
+
+  if (
+    !payload ||
+    ![payload.repoDir, payload.toolsDir, payload.sitePackages].every(directoryExists) ||
+    ![payload.shim, payload.storePython].every(fileExists)
+  ) {
+    throw new Error(`Missing Hermes Agent files. ${repair}`)
+  }
+
+  try {
+    fs.accessSync(payload.shim, fs.constants.X_OK)
+    fs.accessSync(payload.storePython, fs.constants.X_OK)
+  } catch {
+    throw new Error(`Hermes Agent cannot execute its launcher or Python. ${repair}`)
+  }
+
+  return payload
 }
 
 /** The payload this launch runs: an AppImage's stable per-build copy, else the artifact's own. */
