@@ -599,13 +599,12 @@ export function ActionsCollection({ owner }: { owner: AgentRouteOwner }) {
   useRootAttribute('data-agent-sheet', setup !== null)
 
   async function setMany(targets: ToolsetInfo[], enabled: boolean, verify = false) {
-    // Bulk settings must not implicitly start provider installs. Individual setup
-    // remains available through the existing toolset detail screen.
+    // Hermes 1.1.0 auto-installs only cua_driver on enable, even for an inactive provider.
     if (verify && enabled) {
       for (const toolset of targets) {
         const config = await getToolsetConfig(toolset.name, owner)
 
-        if (config.providers.some(provider => provider.post_setup && provider.status !== 'ready')) {
+        if (config.providers.some(provider => provider.post_setup === 'cua_driver' && provider.status !== 'ready')) {
           notify({ kind: 'error', title: copy.setUp, message: toolsetDisplayLabel(toolset) })
           throw new Error('Provider setup is required before enabling this group')
         }

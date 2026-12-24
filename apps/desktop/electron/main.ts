@@ -468,6 +468,7 @@ import { wireOauthSessionResponse } from './oauth-session-response'
 import { listWindowsProcesses, reapPackageRootedProcesses } from './package-process-reap'
 import {
   bundledPayload,
+  hermesxPayload,
   installIdForRoot,
   type PayloadInfo,
   payloadPythonPath,
@@ -645,7 +646,6 @@ import { connectPosixSshGateway, discardDeadSshState, releaseSshGatewayState, ss
 import { createSshIsolatedKeepaliveRegistry } from './ssh-isolated-keepalive'
 import { managedSshConfig, resolveSharedSshProfileBackend, sharedSshProfiles } from './ssh-shared-profile-backend'
 import { createSshTeardownTracker } from './ssh-teardown'
-import { readPayloadInstallStamp } from './stable-bundle-guard'
 import { createStreamThrottle } from './stream-throttle'
 import { registerStreamWorkClock } from './stream-work-clock'
 import { installSystemCaTrust } from './system-ca'
@@ -4654,13 +4654,7 @@ const BOOT_RUNG_PROBE = { hermesHome: HERMES_HOME, onProbeTimeout: 'accept', log
 async function resolveHermesBackend(backendArgs: string[], progress?: typeof advanceBootProgress): Promise<ResolvedHermesBackend> {
   assertLocalBackendAllowed()
   const official = '/Applications/Hermes Agent.app/Contents/Resources'
-  const payload = HERMESX
-    ? bundledPayload(official, readPayloadInstallStamp(path.join(official, 'agent-payload')))
-    : await runnableBundledPayload(rememberLog, progress)
-
-  if (HERMESX && !payload) {
-    throw new Error('Hermesx requires Hermes Agent in /Applications. Open the official app first.')
-  }
+  const payload = HERMESX ? hermesxPayload(official) : await runnableBundledPayload(rememberLog, progress)
 
   if (payload) {
     maybeProvisionBundledCliLinks(payload, HERMESX || suppressBundledCliProvision, rememberLog)

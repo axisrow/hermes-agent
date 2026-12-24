@@ -1,12 +1,19 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 
-import { test, vi } from 'vitest'
+import { onTestFinished, test, vi } from 'vitest'
 
 import type { InstallStamp, PayloadRuntime } from './install-stamp'
-import { bundledPayload, installIdForRoot, payloadPythonPath, payloadTicketRuntime } from './payload-backend'
+import {
+  bundledPayload,
+  hermesxPayload,
+  installIdForRoot,
+  payloadPythonPath,
+  payloadTicketRuntime
+} from './payload-backend'
 
 function stamp(runtime: PayloadRuntime, payload: InstallStamp['payload'] = 'bundled'): InstallStamp {
   return {
@@ -27,6 +34,74 @@ function stamp(runtime: PayloadRuntime, payload: InstallStamp['payload'] = 'bund
     tag: 'v1.0.0'
   }
 }
+
+function officialBundle() {
+  const resources = fs.mkdtempSync(path.join(os.tmpdir(), 'hermesx-runtime-'))
+  onTestFinished(() => fs.rmSync(resources, { recursive: true, force: true }))
+  const root = path.join(resources, 'agent-payload')
+  const runtime = {
+    repoDir: 'hermes-agent',
+    toolsDir: 'tools',
+    storePython: 'tools/bin/python3',
+    sitePackages: 'venv/site-packages',
+    commands: { hermes: 'bin/hermes' }
+  }
+  const release = {
+    ...stamp(runtime),
+    commit: '064c0c9df2d1df27a813b5978bcd11fd757dcb2d',
+    baseVersion: '1.1.0',
+    displayVersion: '1.1.0',
+    tag: 'v1.1.0',
+    updateMechanism: 'electron-updater'
+  }
+  for (const dir of [runtime.repoDir, runtime.sitePackages, 'tools/bin', 'bin']) {
+    fs.mkdirSync(path.join(root, dir), { recursive: true })
+  }
+  for (const file of [runtime.commands.hermes, runtime.storePython]) {
+    fs.writeFileSync(path.join(root, file), 'fixture', { mode: 0o700 })
+  }
+  const writeStamp = (overrides = {}) =>
+    fs.writeFileSync(
+      path.join(root, runtime.repoDir, 'install-stamp.json'),
+      JSON.stringify({ ...release, ...overrides })
+    )
+
+  return { resources, root, runtime, writeStamp }
+}
+
+test('Hermesx uses the official 1.1.0 launcher and ticket interpreter only for the matching build', () => {
+  const { resources, root, runtime, writeStamp } = officialBundle()
+  writeStamp()
+  const payload = hermesxPayload(resources)
+  assert.equal(payload.shim, path.join(root, runtime.commands.hermes))
+  assert.equal(payloadTicketRuntime(payload).ticketCommand, path.join(root, runtime.storePython))
+  for (const overrides of [{ baseVersion: '1.2.0' }, { commit: 'b'.repeat(40) }, { payload: 'bootstrap' }]) {
+    writeStamp(overrides)
+    assert.throws(() => hermesxPayload(resources), /Hermes Agent 1\.1\.0.*Hermesx/)
+  }
+})
+
+test('Hermesx reports how to repair a missing or incomplete official install before spawning', () => {
+  const { resources, root, runtime, writeStamp } = officialBundle()
+  const check = () =>
+    assert.throws(() => hermesxPayload(resources), /[Rr]einstall Hermes Agent 1\.1\.0.*\/Applications/)
+  check()
+  for (const field of Object.keys(runtime)) {
+    writeStamp({ runtime: { ...runtime, [field]: undefined } })
+    check()
+  }
+  writeStamp({ runtime: { ...runtime, commands: { hermes: 'bin/hermes', extra: 42 } } })
+  check()
+  writeStamp({ runtime: { ...runtime, commands: {} } })
+  check()
+  writeStamp({ runtime: { ...runtime, sitePackages: 'absent' } })
+  check()
+  writeStamp({ runtime: { ...runtime, storePython: '../other/python' } })
+  check()
+  writeStamp()
+  fs.unlinkSync(path.join(root, runtime.storePython))
+  check()
+})
 
 test('bundled launch paths come from build metadata without filesystem access', () => {
   const runtime: PayloadRuntime = {
