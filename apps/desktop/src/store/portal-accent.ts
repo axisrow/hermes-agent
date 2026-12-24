@@ -15,6 +15,7 @@ import { ensureContrast, mix, readableOn } from '@hermes/shared/color'
 import { atom, computed } from 'nanostores'
 
 import { persistentAtom } from '@/lib/persisted'
+import { APPEARANCE_PREFIX } from '@/lib/ui-preferences/keys'
 
 import { recordIaAction } from './ia-metrics'
 
@@ -26,14 +27,15 @@ export type PortalAccent = (typeof PORTAL_ACCENTS)[number] | CustomAccent
 
 export const isCustomAccent = (value: string): value is CustomAccent => /^#[\da-f]{6}$/i.test(value)
 
-export const PORTAL_ACCENT_KEY = 'hermes.desktop.portalAccent.v1'
+export const PORTAL_ACCENT_KEY = `${APPEARANCE_PREFIX}.desktop.portalAccent.v1`
+const DEFAULT_ACCENT = APPEARANCE_PREFIX === 'hermesx' ? 'green' : 'blue'
 
 const isAccent = (value: string): value is PortalAccent =>
   isCustomAccent(value) || (PORTAL_ACCENTS as readonly string[]).includes(value)
 
-export const $portalAccent = persistentAtom<PortalAccent>(PORTAL_ACCENT_KEY, 'blue', {
-  decode: raw => (isAccent(raw) ? raw : 'blue'),
-  encode: value => (value === 'blue' ? null : value)
+export const $portalAccent = persistentAtom<PortalAccent>(PORTAL_ACCENT_KEY, DEFAULT_ACCENT, {
+  decode: raw => (isAccent(raw) ? raw : DEFAULT_ACCENT),
+  encode: value => (value === DEFAULT_ACCENT ? null : value)
 })
 
 export function pickPortalAccent(accent: PortalAccent): void {

@@ -255,6 +255,28 @@ test('light and bundled retain distinct OS markers from the full client', async 
   }
 })
 
+test.runIf(process.platform === 'darwin')('Hermesx keeps a separate lock and protocol without a second runtime', async () => {
+  vi.stubEnv('HERMES_DESKTOP_APP_NAME', 'Hermesx')
+  try {
+    process.env.HERMES_BUILD_COMMIT = 'a'.repeat(40)
+    const editor = await identityForVariant(undefined)
+    delete require.cache[require.resolve('../electron-builder.config.cjs')]
+    const config: PackagingConfiguration = require('../electron-builder.config.cjs')
+
+    assert.equal(editor.appId, 'com.axisrow.hermesx')
+    assert.equal(config.mac.icon, 'assets/icon.icns')
+    assert.notEqual(editor.appNamePascal, 'Hermes')
+    assert.deepEqual(config.protocols[0].schemes, ['hermesx'])
+    assert.equal(config.publish, null)
+    assert.ok(Array.isArray(config.extraResources))
+    assert.ok(!config.extraResources.some(item => typeof item === 'object' && item.to === 'agent-payload'))
+  } finally {
+    vi.unstubAllEnvs()
+    delete require.cache[require.resolve('../electron-builder.config.cjs')]
+    delete require.cache[require.resolve('../product-identity.cjs')]
+  }
+})
+
 test('packaging isolates boot metadata and executable names without renaming release artifacts', async (): Promise<void> => {
   const pkg: { name: string; productName: string; version: string; description: string } = require('../package.json')
 

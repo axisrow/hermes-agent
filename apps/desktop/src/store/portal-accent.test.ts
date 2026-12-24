@@ -16,6 +16,33 @@ import { immediateMetricsLocks, setMetricsGate } from './desktop-metrics-test-lo
 import { pickPortalAccent, PORTAL_ACCENTS } from './portal-accent'
 import { $shellChoice } from './shell-variant'
 
+it('keeps Hermesx appearance local when the shared machine uses Nous', async () => {
+  vi.stubGlobal('hermesDesktop', { isHermesx: true })
+  window.localStorage.setItem('hermes-desktop-theme-v2', 'nous')
+  window.localStorage.setItem('hermes-desktop-mode-v1', 'light')
+  window.localStorage.setItem('hermes.desktop.portalAccent.v1', 'pink')
+
+  try {
+    const { $portalAccent, PORTAL_ACCENT_KEY } = await load()
+    const { skinPref, modePref } = await import('../themes/context')
+
+    expect($portalAccent.get()).toBe('green')
+    expect(isSharedPreferenceKey(PORTAL_ACCENT_KEY)).toBe(false)
+    expect(skinPref.stored('default')).toBeNull()
+    expect(modePref.resolve('default')).toBe('system')
+    $portalAccent.set('blue')
+    skinPref.assign('default', 'everforest')
+    modePref.assign('default', 'dark')
+    expect((await load()).$portalAccent.get()).toBe('blue')
+    expect(window.localStorage.getItem('hermes-desktop-theme-v2')).toBe('nous')
+    expect(window.localStorage.getItem('hermes-desktop-mode-v1')).toBe('light')
+    expect(window.localStorage.getItem('hermes.desktop.portalAccent.v1')).toBe('pink')
+  } finally {
+    vi.unstubAllGlobals()
+    vi.resetModules()
+  }
+})
+
 function recorded(): string {
   persistDesktopMetricsForTests()
 

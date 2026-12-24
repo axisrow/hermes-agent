@@ -96,6 +96,13 @@ const identity = {
     : {})
 }
 
+// The local macOS editor keeps its own window state and leaves the stable CLI and updater alone.
+if (process.platform === 'darwin' && !variant && buildCommit && process.env.HERMES_DESKTOP_APP_NAME === 'Hermesx') {
+  identity.displayName = 'Hermesx'
+  identity.appNamePascal = 'HermesxUI'
+  identity.appId = 'com.axisrow.hermesx'
+}
+
 const { channelBuildRequest } = require('../../scripts/msix-shared.mjs')
 const request = channelBuildRequest()
 
